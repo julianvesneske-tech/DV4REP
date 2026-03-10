@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DataVolley Scout</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div id="app">
+    <header id="app-header">
+      <div class="header-left">
+        <h1 class="app-title" id="nav-home" title="Go to Home">DV Scout</h1>
+      </div>
+      <nav id="main-nav">
+        <button class="nav-btn active" data-screen="home">Home</button>
+        <button class="nav-btn" data-screen="setup" style="display:none">Match Setup</button>
+        <button class="nav-btn" data-screen="coding" style="display:none">Live Coding</button>
+        <button class="nav-btn" data-screen="stats" style="display:none">Statistics</button>
+        <button class="nav-btn" data-screen="settings">Code Settings</button>
+      </nav>
+      <div class="header-right">
+        <span id="match-indicator"></span>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <!-- Screens injected here by JS -->
+    </main>
+  </div>
+
+  <script src="js/defaultCodes.js"></script>
+  <script src="js/codeParser.js"></script>
+  <script src="js/statsCalculator.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
