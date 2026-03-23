@@ -1,4 +1,4 @@
-// DataVolley Scout - Main Application
+// DataVolley Scout - Main Application (v2)
 
 (function () {
   'use strict';
@@ -14,6 +14,8 @@
     currentRally: null,
     selectedCodeIndex: -1,
     servingTeam: '*',
+    homeRotation: 1,
+    awayRotation: 1,
   };
 
   const parser = new CodeParser(state.codeSettings);
@@ -25,7 +27,6 @@
       const result = await window.pywebview.api[method](...args);
       return JSON.parse(result);
     }
-    // Fallback: localStorage
     return localStorageFallback(method, ...args);
   }
 
@@ -94,19 +95,15 @@
   // ==================== NAVIGATION ====================
   function navigateTo(screen) {
     state.currentScreen = screen;
-
-    // Update nav buttons
     document.querySelectorAll('.nav-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.screen === screen);
     });
 
-    // Show/hide match-dependent nav buttons
     const hasMatch = !!state.currentMatch;
     document.querySelector('[data-screen="setup"]').style.display = hasMatch ? '' : 'none';
     document.querySelector('[data-screen="coding"]').style.display = hasMatch ? '' : 'none';
     document.querySelector('[data-screen="stats"]').style.display = hasMatch ? '' : 'none';
 
-    // Update match indicator
     const indicator = document.getElementById('match-indicator');
     if (hasMatch) {
       indicator.textContent = `${state.currentMatch.homeTeam.name} vs ${state.currentMatch.awayTeam.name}`;
@@ -167,9 +164,7 @@
       </div>
     `;
 
-    document.getElementById('new-match-btn').addEventListener('click', () => {
-      createNewMatch();
-    });
+    document.getElementById('new-match-btn').addEventListener('click', () => createNewMatch());
 
     container.querySelectorAll('.open-match-btn').forEach(btn => {
       btn.addEventListener('click', async (e) => {
@@ -190,9 +185,7 @@
     });
 
     container.querySelectorAll('.match-card').forEach(card => {
-      card.addEventListener('click', async () => {
-        await loadMatch(card.dataset.id);
-      });
+      card.addEventListener('click', async () => await loadMatch(card.dataset.id));
     });
   }
 
@@ -212,6 +205,7 @@
           { number: 5, name: '', position: '' },
           { number: 6, name: '', position: '' },
         ],
+        startingLineup: [null, null, null, null, null, null],
       },
       awayTeam: {
         name: 'Away Team',
@@ -224,6 +218,7 @@
           { number: 5, name: '', position: '' },
           { number: 6, name: '', position: '' },
         ],
+        startingLineup: [null, null, null, null, null, null],
       },
       bestOf: 5,
       sets: [],
@@ -233,6 +228,8 @@
     state.currentSet = 1;
     state.currentRally = null;
     state.servingTeam = '*';
+    state.homeRotation = 1;
+    state.awayRotation = 1;
     navigateTo('setup');
   }
 
@@ -240,16 +237,40 @@
     const result = await apiCall('load_match', id);
     if (result.success) {
       state.currentMatch = result.match;
-      // Determine current set
       const sets = state.currentMatch.sets || [];
       state.currentSet = sets.length > 0 ? sets.length : 1;
       if (state.currentMatch.codeSettings) {
         state.codeSettings = state.currentMatch.codeSettings;
         parser.updateSettings(state.codeSettings);
       }
+      // Ensure startingLineup exists on older matches
+      if (!state.currentMatch.homeTeam.startingLineup) state.currentMatch.homeTeam.startingLineup = [null, null, null, null, null, null];
+      if (!state.currentMatch.awayTeam.startingLineup) state.currentMatch.awayTeam.startingLineup = [null, null, null, null, null, null];
+
+      // Restore rotation from last rally in current set
+      restoreRotationState();
       navigateTo('coding');
     } else {
       showToast('Failed to load match: ' + result.error, 'error');
+    }
+  }
+
+  function restoreRotationState() {
+    const match = state.currentMatch;
+    if (!match || !match.rallies) {
+      state.homeRotation = 1;
+      state.awayRotation = 1;
+      return;
+    }
+    const currentSetRallies = match.rallies.filter(r => r.setNumber === state.currentSet);
+    if (currentSetRallies.length > 0) {
+      const last = currentSetRallies[currentSetRallies.length - 1];
+      state.homeRotation = last.homeRotation || 1;
+      state.awayRotation = last.awayRotation || 1;
+      state.servingTeam = last.servingTeam || '*';
+    } else {
+      state.homeRotation = 1;
+      state.awayRotation = 1;
     }
   }
 
@@ -261,6 +282,59 @@
       state.currentMatch.id = result.id;
     }
     return result;
+  }
+
+  // ==================== ROTATION HELPERS ====================
+  /**
+   * Get the player number in a given zone based on lineup and rotation.
+   * lineup: array of 6 player numbers in service order (index 0 = position 1 = server)
+   * rotation: 1-6 (1 = starting, 2 = rotated once, etc.)
+   * zone: 1-6 (volleyball court zones)
+   *
+   * Volleyball zone-to-service-order mapping:
+   * Zone 1 = Position 1 (server), Zone 6 = Position 2, Zone 5 = Position 3,
+   * Zone 4 = Position 4, Zone 3 = Position 5, Zone 2 = Position 6
+   */
+  function getPlayerInZone(lineup, rotation, zone) {
+    if (!lineup || lineup.length < 6) return null;
+    const zoneToPos = { 1: 0, 6: 1, 5: 2, 4: 3, 3: 4, 2: 5 };
+    const posIndex = zoneToPos[zone];
+    if (posIndex === undefined) return null;
+    const rotatedIndex = (posIndex + (rotation - 1)) % 6;
+    return lineup[rotatedIndex] || null;
+  }
+
+  function updateCourtDiagram() {
+    const match = state.currentMatch;
+    if (!match) return;
+
+    const homeLineup = match.homeTeam.startingLineup || [];
+    const awayLineup = match.awayTeam.startingLineup || [];
+
+    for (let zone = 1; zone <= 6; zone++) {
+      const homePlayer = getPlayerInZone(homeLineup, state.homeRotation, zone);
+      const awayPlayer = getPlayerInZone(awayLineup, state.awayRotation, zone);
+
+      const homeEl = document.getElementById(`home-z${zone}`);
+      const awayEl = document.getElementById(`away-z${zone}`);
+
+      if (homeEl) {
+        if (homePlayer) {
+          const p = match.homeTeam.players.find(pl => pl.number === homePlayer);
+          homeEl.textContent = p ? `#${p.number} ${p.name || ''}`.trim() : `#${homePlayer}`;
+        } else {
+          homeEl.textContent = '';
+        }
+      }
+      if (awayEl) {
+        if (awayPlayer) {
+          const p = match.awayTeam.players.find(pl => pl.number === awayPlayer);
+          awayEl.textContent = p ? `#${p.number} ${p.name || ''}`.trim() : `#${awayPlayer}`;
+        } else {
+          awayEl.textContent = '';
+        }
+      }
+    }
   }
 
   // ==================== MATCH SETUP SCREEN ====================
@@ -304,17 +378,10 @@
     `;
 
     // Event listeners
-    document.getElementById('match-date').addEventListener('change', (e) => {
-      match.date = e.target.value;
-    });
-    document.getElementById('match-location').addEventListener('change', (e) => {
-      match.location = e.target.value;
-    });
-    document.getElementById('match-bestof').addEventListener('change', (e) => {
-      match.bestOf = parseInt(e.target.value);
-    });
+    document.getElementById('match-date').addEventListener('change', (e) => { match.date = e.target.value; });
+    document.getElementById('match-location').addEventListener('change', (e) => { match.location = e.target.value; });
+    document.getElementById('match-bestof').addEventListener('change', (e) => { match.bestOf = parseInt(e.target.value); });
 
-    // Team name inputs
     container.querySelectorAll('.team-name-input').forEach(input => {
       input.addEventListener('change', (e) => {
         const team = e.target.dataset.team === 'home' ? match.homeTeam : match.awayTeam;
@@ -322,7 +389,6 @@
       });
     });
 
-    // Player inputs
     container.querySelectorAll('.player-input').forEach(input => {
       input.addEventListener('change', (e) => {
         const team = e.target.dataset.team === 'home' ? match.homeTeam : match.awayTeam;
@@ -337,7 +403,6 @@
       });
     });
 
-    // Add player buttons
     container.querySelectorAll('.add-player-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const team = btn.dataset.team === 'home' ? match.homeTeam : match.awayTeam;
@@ -347,7 +412,6 @@
       });
     });
 
-    // Remove player buttons
     container.querySelectorAll('.remove-player-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const team = btn.dataset.team === 'home' ? match.homeTeam : match.awayTeam;
@@ -359,21 +423,28 @@
       });
     });
 
-    document.getElementById('cancel-setup-btn').addEventListener('click', () => {
-      navigateTo('home');
+    // Lineup selects
+    container.querySelectorAll('.lineup-select').forEach(sel => {
+      sel.addEventListener('change', (e) => {
+        const team = e.target.dataset.team === 'home' ? match.homeTeam : match.awayTeam;
+        const pos = parseInt(e.target.dataset.pos);
+        team.startingLineup[pos] = e.target.value ? parseInt(e.target.value) : null;
+      });
     });
 
+    document.getElementById('cancel-setup-btn').addEventListener('click', () => navigateTo('home'));
+
     document.getElementById('start-match-btn').addEventListener('click', async () => {
-      // Validate
       if (!match.homeTeam.name.trim() || !match.awayTeam.name.trim()) {
         showToast('Please enter team names', 'error');
         return;
       }
-      // Initialize match state
       if (!match.rallies) match.rallies = [];
       if (!match.sets) match.sets = [];
       state.currentSet = 1;
       state.servingTeam = '*';
+      state.homeRotation = 1;
+      state.awayRotation = 1;
       state.currentRally = null;
       await saveCurrentMatch();
       showToast('Match saved', 'success');
@@ -382,11 +453,12 @@
   }
 
   function renderTeamSetup(side, team) {
-    const colorClass = side;
     const positions = ['OH', 'MB', 'S', 'OPP', 'L', 'OH2', 'MB2', ''];
+    const lineup = team.startingLineup || [null, null, null, null, null, null];
+    const posLabels = ['Pos 1 (Serve)', 'Pos 2', 'Pos 3', 'Pos 4', 'Pos 5', 'Pos 6'];
 
     return `
-      <div class="team-panel ${colorClass}">
+      <div class="team-panel ${side}">
         <h3>${side === 'home' ? 'Home Team' : 'Away Team'}</h3>
         <div class="form-group">
           <label>Team Name</label>
@@ -408,15 +480,29 @@
                 <td><input type="text" class="player-input" data-team="${side}" data-index="${i}" data-field="name" value="${esc(p.name)}" placeholder="Player name"></td>
                 <td>
                   <select class="form-control player-input pos-select" data-team="${side}" data-index="${i}" data-field="position">
-                    ${positions.map(pos => `<option value="${pos}" ${p.position === pos ? 'selected' : ''}>${pos || '—'}</option>`).join('')}
+                    ${positions.map(pos => `<option value="${pos}" ${p.position === pos ? 'selected' : ''}>${pos || '\u2014'}</option>`).join('')}
                   </select>
                 </td>
-                <td><button class="btn-icon remove-player-btn" data-team="${side}" data-index="${i}" title="Remove">✕</button></td>
+                <td><button class="btn-icon remove-player-btn" data-team="${side}" data-index="${i}" title="Remove">\u2715</button></td>
               </tr>
             `).join('')}
           </tbody>
         </table>
         <button class="btn btn-sm add-player-btn" data-team="${side}">+ Add Player</button>
+
+        <h4 style="margin-top: 16px; font-size: 14px;">Starting Lineup (Service Order)</h4>
+        <p style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px;">Position 1 serves first. Players rotate 1\u21922\u21923\u21924\u21925\u21926\u21921.</p>
+        <div class="lineup-grid">
+          ${posLabels.map((label, i) => `
+            <div class="lineup-slot">
+              <label>${label}</label>
+              <select class="lineup-select" data-team="${side}" data-pos="${i}">
+                <option value="">-- Select --</option>
+                ${team.players.map(p => `<option value="${p.number}" ${lineup[i] === p.number ? 'selected' : ''}>#${p.number} ${esc(p.name)}</option>`).join('')}
+              </select>
+            </div>
+          `).join('')}
+        </div>
       </div>
     `;
   }
@@ -437,16 +523,18 @@
           <div class="scoreboard-team">
             <span class="serving-indicator ${state.servingTeam === '*' ? 'active' : ''}" id="home-serving"></span>
             <span class="scoreboard-team-name" style="color: var(--home-color)">${esc(match.homeTeam.name)}</span>
+            <span class="rotation-badge" id="home-rotation">R${state.homeRotation}</span>
           </div>
           <span class="scoreboard-score score-home" id="home-score">${homeScore}</span>
           <div class="scoreboard-set">
             <span class="scoreboard-set-label">Set ${state.currentSet}</span>
             <div class="scoreboard-set-scores" id="set-scores">
-              ${setScores.map(s => `<span>${s.home}-${s.away}</span>`).join(' ')}
+              ${setScores.map(s => `<span>${s.homeScore}-${s.awayScore}</span>`).join(' ')}
             </div>
           </div>
           <span class="scoreboard-score score-away" id="away-score">${awayScore}</span>
           <div class="scoreboard-team">
+            <span class="rotation-badge" id="away-rotation">R${state.awayRotation}</span>
             <span class="scoreboard-team-name" style="color: var(--away-color)">${esc(match.awayTeam.name)}</span>
             <span class="serving-indicator ${state.servingTeam === 'a' ? 'active' : ''}" id="away-serving"></span>
           </div>
@@ -468,7 +556,7 @@
           <!-- Code input -->
           <div class="code-input-container">
             <div class="code-input-row">
-              <input type="text" id="code-input" placeholder="Type code... (e.g. *19AX5#)" autocomplete="off" spellcheck="false">
+              <input type="text" id="code-input" placeholder="e.g. *19AV4# or *01SQ16.05= (compound)" autocomplete="off" spellcheck="false">
               <button class="btn" id="submit-code-btn">Enter</button>
               <button class="btn" id="undo-btn" title="Undo last code">Undo</button>
             </div>
@@ -477,26 +565,26 @@
 
           <!-- Court diagram -->
           <div class="court-container">
-            <div style="position: relative;">
-              <div class="court" id="court-diagram">
-                <div class="court-half" id="court-away">
-                  <div class="court-zone" data-zone="4">4</div>
-                  <div class="court-zone" data-zone="3">3</div>
-                  <div class="court-zone" data-zone="2">2</div>
-                  <div class="court-zone" data-zone="5">5</div>
-                  <div class="court-zone" data-zone="6">6</div>
-                  <div class="court-zone" data-zone="1">1</div>
-                </div>
-                <div class="court-half" id="court-home">
-                  <div class="court-zone" data-zone="2">2</div>
-                  <div class="court-zone" data-zone="3">3</div>
-                  <div class="court-zone" data-zone="4">4</div>
-                  <div class="court-zone" data-zone="1">1</div>
-                  <div class="court-zone" data-zone="6">6</div>
-                  <div class="court-zone" data-zone="5">5</div>
-                </div>
+            <div class="court" id="court-diagram">
+              <div class="court-team-label" style="color: var(--away-color)">${esc(match.awayTeam.name)}</div>
+              <div class="court-half away-half" id="court-away">
+                <div class="court-zone" data-zone="4"><span class="zone-label">4</span><span class="zone-player" id="away-z4"></span></div>
+                <div class="court-zone" data-zone="3"><span class="zone-label">3</span><span class="zone-player" id="away-z3"></span></div>
+                <div class="court-zone" data-zone="2"><span class="zone-label">2</span><span class="zone-player" id="away-z2"></span></div>
+                <div class="court-zone" data-zone="5"><span class="zone-label">5</span><span class="zone-player" id="away-z5"></span></div>
+                <div class="court-zone" data-zone="6"><span class="zone-label">6</span><span class="zone-player" id="away-z6"></span></div>
+                <div class="court-zone" data-zone="1"><span class="zone-label">1</span><span class="zone-player" id="away-z1"></span></div>
               </div>
-              <div class="court-net-label" style="position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:1;">— NET —</div>
+              <div class="court-net-divider"></div>
+              <div class="court-half home-half" id="court-home">
+                <div class="court-zone" data-zone="4"><span class="zone-label">4</span><span class="zone-player" id="home-z4"></span></div>
+                <div class="court-zone" data-zone="3"><span class="zone-label">3</span><span class="zone-player" id="home-z3"></span></div>
+                <div class="court-zone" data-zone="2"><span class="zone-label">2</span><span class="zone-player" id="home-z2"></span></div>
+                <div class="court-zone" data-zone="5"><span class="zone-label">5</span><span class="zone-player" id="home-z5"></span></div>
+                <div class="court-zone" data-zone="6"><span class="zone-label">6</span><span class="zone-player" id="home-z6"></span></div>
+                <div class="court-zone" data-zone="1"><span class="zone-label">1</span><span class="zone-player" id="home-z1"></span></div>
+              </div>
+              <div class="court-team-label" style="color: var(--home-color)">${esc(match.homeTeam.name)}</div>
             </div>
           </div>
 
@@ -551,9 +639,7 @@
     const codeInput = document.getElementById('code-input');
     codeInput.addEventListener('input', () => previewCode(codeInput));
     codeInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        submitCode(codeInput);
-      }
+      if (e.key === 'Enter') submitCode(codeInput);
     });
     codeInput.focus();
 
@@ -568,7 +654,6 @@
       updateScoreboard();
     });
 
-    // Player buttons - insert team+number prefix into code input
     container.querySelectorAll('.player-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const team = btn.dataset.team;
@@ -579,7 +664,6 @@
       });
     });
 
-    // Code list click to select/edit
     container.querySelectorAll('.code-entry[data-index]').forEach(entry => {
       entry.addEventListener('click', () => {
         const idx = parseInt(entry.dataset.index);
@@ -589,7 +673,6 @@
       });
     });
 
-    // Court zone clicks
     container.querySelectorAll('.court-zone').forEach(zone => {
       zone.addEventListener('click', () => {
         const zoneNum = zone.dataset.zone;
@@ -599,27 +682,56 @@
         previewCode(input);
       });
     });
+
+    // Populate court with current rotation
+    updateCourtDiagram();
   }
 
   function previewCode(input) {
     const preview = document.getElementById('code-preview');
     const raw = input.value.trim();
     if (!raw) {
-      preview.textContent = 'Format: [team *|a][player ##][skill S|R|A|B|D|E|F][type][eval #|+|!|-|/|=][zones]';
+      preview.textContent = 'Format: [*|a][##][skill][type][eval][zones]  |  Compound: code.player##eval';
       preview.className = 'code-preview';
       input.className = '';
       input.id = 'code-input';
       return;
     }
-    const action = parser.parse(raw);
-    if (action.valid) {
-      preview.textContent = parser.describe(action);
-      preview.className = 'code-preview';
-      input.className = 'valid';
+    // Check for compound code (contains a dot)
+    if (raw.includes('.')) {
+      const result = parser.parseCompound(raw);
+      if (result.compound && result.primary.valid && result.secondary.valid) {
+        preview.textContent = parser.describeCompound(result.primary, result.secondary);
+        preview.className = 'code-preview';
+        input.className = 'valid';
+      } else if (result.compound) {
+        const err = !result.primary.valid ? result.primary.error : result.secondary.error;
+        preview.textContent = err || 'Invalid compound code';
+        preview.className = 'code-preview error';
+        input.className = 'invalid';
+      } else {
+        const action = result.action;
+        if (action.valid) {
+          preview.textContent = parser.describe(action);
+          preview.className = 'code-preview';
+          input.className = 'valid';
+        } else {
+          preview.textContent = action.error;
+          preview.className = 'code-preview error';
+          input.className = 'invalid';
+        }
+      }
     } else {
-      preview.textContent = action.error;
-      preview.className = 'code-preview error';
-      input.className = 'invalid';
+      const action = parser.parse(raw);
+      if (action.valid) {
+        preview.textContent = parser.describe(action);
+        preview.className = 'code-preview';
+        input.className = 'valid';
+      } else {
+        preview.textContent = action.error;
+        preview.className = 'code-preview error';
+        input.className = 'invalid';
+      }
     }
     input.id = 'code-input';
   }
@@ -628,24 +740,97 @@
     const raw = input.value.trim();
     if (!raw) return;
 
+    // Check for compound code
+    if (raw.includes('.')) {
+      const result = parser.parseCompound(raw);
+      if (!result.compound) {
+        if (!result.action.valid) {
+          showToast(result.action.error, 'error');
+          return;
+        }
+      } else {
+        if (!result.primary.valid) {
+          showToast(result.primary.error, 'error');
+          return;
+        }
+        if (!result.secondary.valid) {
+          showToast(result.secondary.error || 'Invalid compound secondary', 'error');
+          return;
+        }
+
+        // Validate both against rosters
+        const v1 = parser.validateAgainstRosters(result.primary, state.currentMatch.homeTeam, state.currentMatch.awayTeam);
+        if (v1.warning) showToast(v1.warning, 'info');
+        const v2 = parser.validateAgainstRosters(result.secondary, state.currentMatch.homeTeam, state.currentMatch.awayTeam);
+        if (v2.warning) showToast(v2.warning, 'info');
+
+        if (!state.currentRally) startNewRally();
+
+        const ts = new Date().toISOString();
+
+        // Add primary action
+        state.currentRally.actions.push({
+          code: result.primary.raw,
+          team: result.primary.team,
+          playerNumber: result.primary.playerNumber,
+          skill: result.primary.skill,
+          type: result.primary.type,
+          evaluation: result.primary.evaluation,
+          startZone: result.primary.startZone,
+          endZone: result.primary.endZone,
+          timestamp: ts,
+          compound: true,
+        });
+
+        // Add secondary action
+        state.currentRally.actions.push({
+          code: result.secondary.raw,
+          team: result.secondary.team,
+          playerNumber: result.secondary.playerNumber,
+          skill: result.secondary.skill,
+          type: result.secondary.type,
+          evaluation: result.secondary.evaluation,
+          startZone: result.secondary.startZone,
+          endZone: result.secondary.endZone,
+          timestamp: ts,
+          compound: true,
+        });
+
+        // Auto-detect points from primary action
+        if (parser.isPointForTeam(result.primary)) {
+          awardPoint(result.primary.team);
+        } else if (parser.isErrorPoint(result.primary)) {
+          awardPoint(result.primary.team === '*' ? 'a' : '*');
+        }
+        // Also check secondary (e.g. block kill, reception error)
+        else if (parser.isPointForTeam(result.secondary)) {
+          awardPoint(result.secondary.team);
+        } else if (parser.isErrorPoint(result.secondary)) {
+          awardPoint(result.secondary.team === '*' ? 'a' : '*');
+        }
+
+        input.value = '';
+        previewCode(input);
+        saveCurrentMatch();
+        updateCodeList();
+        updateScoreboard();
+        input.focus();
+        return;
+      }
+    }
+
+    // Standard single code
     const action = parser.parse(raw);
     if (!action.valid) {
       showToast(action.error, 'error');
       return;
     }
 
-    // Validate against roster
     const validated = parser.validateAgainstRosters(action, state.currentMatch.homeTeam, state.currentMatch.awayTeam);
-    if (validated.warning) {
-      showToast(validated.warning, 'info');
-    }
+    if (validated.warning) showToast(validated.warning, 'info');
 
-    // Ensure current rally exists
-    if (!state.currentRally) {
-      startNewRally();
-    }
+    if (!state.currentRally) startNewRally();
 
-    // Add action to current rally
     state.currentRally.actions.push({
       code: raw,
       team: action.team,
@@ -660,22 +845,14 @@
 
     // Auto-detect points
     if (parser.isPointForTeam(action)) {
-      // Point for the acting team
       awardPoint(action.team);
     } else if (parser.isErrorPoint(action)) {
-      // Point for the opposing team
-      const opposingTeam = action.team === '*' ? 'a' : '*';
-      awardPoint(opposingTeam);
+      awardPoint(action.team === '*' ? 'a' : '*');
     }
 
-    // Clear input
     input.value = '';
     previewCode(input);
-
-    // Auto-save periodically
     saveCurrentMatch();
-
-    // Re-render the code list and update court
     updateCodeList();
     updateCourtHighlight(action);
     updateScoreboard();
@@ -692,6 +869,8 @@
       homeScore: getCurrentScore('*'),
       awayScore: getCurrentScore('a'),
       servingTeam: state.servingTeam,
+      homeRotation: state.homeRotation,
+      awayRotation: state.awayRotation,
       actions: [],
       pointWonBy: null,
     };
@@ -704,71 +883,72 @@
       state.currentRally.pointWonBy = team;
     }
 
-    // Switch serve if the receiving team wins the point
+    // Sideout: receiving team wins the point and gains serve
     if (team !== state.servingTeam) {
       state.servingTeam = team;
+      // The team that just won serve rotates
+      if (team === '*') {
+        state.homeRotation = (state.homeRotation % 6) + 1;
+      } else {
+        state.awayRotation = (state.awayRotation % 6) + 1;
+      }
     }
 
-    // Start a new rally for the next play
     startNewRally();
     updateScoreboard();
+    updateCourtDiagram();
     saveCurrentMatch();
   }
 
   function endCurrentSet() {
     const homeScore = getCurrentScore('*');
     const awayScore = getCurrentScore('a');
-
     const winner = homeScore > awayScore ? '*' : 'a';
     const match = state.currentMatch;
     if (!match.sets) match.sets = [];
 
-    match.sets.push({
-      setNumber: state.currentSet,
-      homeScore,
-      awayScore,
-      winner,
-    });
+    match.sets.push({ setNumber: state.currentSet, homeScore, awayScore, winner });
 
     state.currentSet++;
     state.currentRally = null;
-
-    // Switch first serve for new set
     state.servingTeam = state.servingTeam === '*' ? 'a' : '*';
+    state.homeRotation = 1;
+    state.awayRotation = 1;
 
     showToast(`Set ${state.currentSet - 1} ended: ${homeScore}-${awayScore}`, 'info');
     saveCurrentMatch();
     updateScoreboard();
     updateCodeList();
+    updateCourtDiagram();
   }
 
   function undoLastCode() {
     const match = state.currentMatch;
     if (!match.rallies || match.rallies.length === 0) return;
 
-    // Find the last rally with actions
     for (let i = match.rallies.length - 1; i >= 0; i--) {
       const rally = match.rallies[i];
       if (rally.actions && rally.actions.length > 0) {
         const removed = rally.actions.pop();
 
-        // If the rally's point was awarded by this action, undo the point too
         if (rally.actions.length === 0 && rally.pointWonBy) {
           rally.pointWonBy = null;
         }
 
-        // If the rally is now empty and was auto-created, remove it
         if (rally.actions.length === 0 && i === match.rallies.length - 1) {
-          // Keep the rally but clear it - or remove empty trailing rallies
           if (match.rallies.length > 1) {
             match.rallies.pop();
             state.currentRally = match.rallies[match.rallies.length - 1];
           }
         }
 
+        // Restore rotation from last remaining rally
+        restoreRotationState();
+
         showToast(`Undone: ${removed.code}`, 'info');
         updateCodeList();
         updateScoreboard();
+        updateCourtDiagram();
         saveCurrentMatch();
         return;
       }
@@ -781,9 +961,7 @@
     if (!match || !match.rallies) return 0;
     let score = 0;
     for (const rally of match.rallies) {
-      if (rally.setNumber === state.currentSet && rally.pointWonBy === team) {
-        score++;
-      }
+      if (rally.setNumber === state.currentSet && rally.pointWonBy === team) score++;
     }
     return score;
   }
@@ -818,6 +996,12 @@
       const total = (state.currentMatch.rallies || []).reduce((n, r) => n + (r.actions || []).length, 0);
       codeCount.textContent = `${total} codes`;
     }
+
+    // Rotation badges
+    const homeRot = document.getElementById('home-rotation');
+    const awayRot = document.getElementById('away-rotation');
+    if (homeRot) homeRot.textContent = `R${state.homeRotation}`;
+    if (awayRot) awayRot.textContent = `R${state.awayRotation}`;
   }
 
   function renderCodeList() {
@@ -835,7 +1019,8 @@
 
       if (rally.actions.length > 0 || rally.pointWonBy) {
         const rallyScore = `${rally.homeScore || 0}-${rally.awayScore || 0}`;
-        html += `<div class="code-entry rally-separator">${rally.pointWonBy ? `Rally #${rally.id} (${rallyScore})` : `Rally #${rally.id}`}</div>`;
+        const rotInfo = `R${rally.homeRotation || '?'}/${rally.awayRotation || '?'}`;
+        html += `<div class="code-entry rally-separator">${rally.pointWonBy ? `Rally #${rally.id} (${rallyScore}) ${rotInfo}` : `Rally #${rally.id}`}</div>`;
       }
 
       for (let i = 0; i < (rally.actions || []).length; i++) {
@@ -857,7 +1042,6 @@
     const codeList = document.getElementById('code-list');
     if (codeList) {
       codeList.innerHTML = renderCodeList();
-      // Scroll to bottom
       codeList.scrollTop = codeList.scrollHeight;
     }
   }
@@ -900,6 +1084,16 @@
               <option value="">All Sets</option>
               ${Array.from({ length: state.currentSet }, (_, i) => `<option value="${i + 1}">Set ${i + 1}</option>`).join('')}
             </select>
+            <label>Rotation:</label>
+            <select id="stats-rotation-filter">
+              <option value="">All</option>
+              <option value="1">R1</option>
+              <option value="2">R2</option>
+              <option value="3">R3</option>
+              <option value="4">R4</option>
+              <option value="5">R5</option>
+              <option value="6">R6</option>
+            </select>
             <button class="btn btn-sm" id="export-stats-btn">Export CSV</button>
             <button class="btn btn-sm" id="copy-stats-btn">Copy Summary</button>
           </div>
@@ -911,6 +1105,8 @@
           <button class="stats-tab" data-tab="serve">Serve</button>
           <button class="stats-tab" data-tab="reception">Reception</button>
           <button class="stats-tab" data-tab="block">Block & Dig</button>
+          <button class="stats-tab" data-tab="rotation">By Rotation</button>
+          <button class="stats-tab" data-tab="flow">Match Flow</button>
         </div>
 
         <div id="stats-content">
@@ -919,39 +1115,52 @@
       </div>
     `;
 
-    // Tab switching
+    function getFilters() {
+      const setFilter = document.getElementById('stats-set-filter').value;
+      const rotFilter = document.getElementById('stats-rotation-filter').value;
+      const filters = {};
+      if (setFilter) filters.setNumber = parseInt(setFilter);
+      if (rotFilter) {
+        filters.homeRotation = parseInt(rotFilter);
+        filters.awayRotation = parseInt(rotFilter);
+      }
+      return filters;
+    }
+
     container.querySelectorAll('.stats-tab').forEach(tab => {
       tab.addEventListener('click', () => {
         container.querySelectorAll('.stats-tab').forEach(t => t.classList.remove('active'));
         tab.classList.add('active');
         const content = document.getElementById('stats-content');
-        const setFilter = document.getElementById('stats-set-filter').value;
-        const filters = setFilter ? { setNumber: parseInt(setFilter) } : {};
+        const filters = getFilters();
         const filteredStats = calculator.calculateMatchStats(match, filters);
         switch (tab.dataset.tab) {
           case 'summary': content.innerHTML = renderStatsSummary(filteredStats); break;
-          case 'attack': content.innerHTML = renderAttackStats(filteredStats); break;
-          case 'serve': content.innerHTML = renderServeStats(filteredStats); break;
+          case 'attack': content.innerHTML = renderAttackStats(filteredStats, match, filters); break;
+          case 'serve': content.innerHTML = renderServeStats(filteredStats, match, filters); break;
           case 'reception': content.innerHTML = renderReceptionStats(filteredStats); break;
           case 'block': content.innerHTML = renderBlockDigStats(filteredStats); break;
+          case 'rotation': content.innerHTML = renderRotationStats(match, filters); break;
+          case 'flow': content.innerHTML = renderMatchFlow(match, filters); break;
         }
       });
     });
 
-    // Set filter
     document.getElementById('stats-set-filter').addEventListener('change', () => {
       const activeTab = container.querySelector('.stats-tab.active');
       if (activeTab) activeTab.click();
     });
+    document.getElementById('stats-rotation-filter').addEventListener('change', () => {
+      const activeTab = container.querySelector('.stats-tab.active');
+      if (activeTab) activeTab.click();
+    });
 
-    // Export
     document.getElementById('export-stats-btn').addEventListener('click', () => {
       const csv = calculator.toCSV(stats);
       downloadText(csv, `${match.homeTeam.name}_vs_${match.awayTeam.name}_stats.csv`, 'text/csv');
       showToast('CSV downloaded', 'success');
     });
 
-    // Copy summary
     document.getElementById('copy-stats-btn').addEventListener('click', () => {
       const text = calculator.generateSummaryText(stats);
       navigator.clipboard.writeText(text).then(() => showToast('Copied to clipboard', 'success'));
@@ -1011,116 +1220,98 @@
     `;
   }
 
-  function renderAttackStats(stats) {
+  function renderAttackStats(stats, match, filters) {
     let html = '';
     for (const side of ['home', 'away']) {
       const s = stats[side];
       html += `
-        <div class="stats-section-header">${esc(s.teamName)} - Attack Statistics</div>
+        <div class="stats-section-header">${esc(s.teamName)} - Attack by Player</div>
         <div class="stats-table-container">
           <table class="stats-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Player</th>
-                <th>Total</th>
-                <th>Kills</th>
-                <th>Errors</th>
-                <th>Blocked</th>
-                <th>Kill %</th>
-                <th>Eff %</th>
-                <th>Pos</th>
-                <th>Neg</th>
-              </tr>
-            </thead>
+            <thead><tr><th>#</th><th>Player</th><th>Total</th><th>Kills</th><th>Errors</th><th>Blocked</th><th>Kill %</th><th>Eff %</th><th>Pos</th><th>Neg</th></tr></thead>
             <tbody>
-              ${s.playerStats.filter(p => p.attack.total > 0).map(p => `
-                <tr>
-                  <td>${p.number}</td>
-                  <td class="player-name-cell">${esc(p.name)}</td>
-                  <td>${p.attack.total}</td>
-                  <td>${p.attack.kills}</td>
-                  <td>${p.attack.errors}</td>
-                  <td>${p.attack.blocked || 0}</td>
-                  <td>${p.attack.killPct}%</td>
-                  <td>${p.attack.efficiency}%</td>
-                  <td>${p.attack.positive}</td>
-                  <td>${p.attack.negative}</td>
-                </tr>
-              `).join('')}
-              <tr class="team-total-row">
-                <td></td>
-                <td class="player-name-cell">TOTAL</td>
-                <td>${s.attack.total}</td>
-                <td>${s.attack.kills}</td>
-                <td>${s.attack.errors}</td>
-                <td>${s.attack.blocked || 0}</td>
-                <td>${s.attack.killPct}%</td>
-                <td>${s.attack.efficiency}%</td>
-                <td>${s.attack.positive}</td>
-                <td>${s.attack.negative}</td>
+              ${s.playerStats.filter(p => p.attack.total > 0).map(p => `<tr>
+                <td>${p.number}</td><td class="player-name-cell">${esc(p.name)}</td>
+                <td>${p.attack.total}</td><td>${p.attack.kills}</td><td>${p.attack.errors}</td><td>${p.attack.blocked || 0}</td>
+                <td>${p.attack.killPct}%</td><td>${p.attack.efficiency}%</td><td>${p.attack.positive}</td><td>${p.attack.negative}</td>
+              </tr>`).join('')}
+              <tr class="team-total-row"><td></td><td class="player-name-cell">TOTAL</td>
+                <td>${s.attack.total}</td><td>${s.attack.kills}</td><td>${s.attack.errors}</td><td>${s.attack.blocked || 0}</td>
+                <td>${s.attack.killPct}%</td><td>${s.attack.efficiency}%</td><td>${s.attack.positive}</td><td>${s.attack.negative}</td>
               </tr>
             </tbody>
           </table>
         </div>
       `;
+
+      // Attack combo breakdown
+      const teamKey = side === 'home' ? '*' : 'a';
+      const comboStats = calculator.calculateAttackComboBreakdown(match, { ...filters, team: teamKey });
+      if (comboStats.length > 0) {
+        html += `
+          <div class="stats-section-header">${esc(s.teamName)} - Attack by Combination</div>
+          <div class="stats-table-container">
+            <table class="stats-table">
+              <thead><tr><th>Combo</th><th>Total</th><th>Kills</th><th>Errors</th><th>Blocked</th><th>Kill %</th><th>Eff %</th></tr></thead>
+              <tbody>
+                ${comboStats.map(c => `<tr>
+                  <td style="font-weight:700; color:var(--accent)">${esc(c.code)}</td>
+                  <td>${c.total}</td><td>${c.kills}</td><td>${c.errors}</td><td>${c.blocked}</td>
+                  <td>${c.killPct}%</td><td>${c.efficiency}%</td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
     }
     return html;
   }
 
-  function renderServeStats(stats) {
+  function renderServeStats(stats, match, filters) {
     let html = '';
     for (const side of ['home', 'away']) {
       const s = stats[side];
       html += `
-        <div class="stats-section-header">${esc(s.teamName)} - Serve Statistics</div>
+        <div class="stats-section-header">${esc(s.teamName)} - Serve by Player</div>
         <div class="stats-table-container">
           <table class="stats-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Player</th>
-                <th>Total</th>
-                <th>Aces</th>
-                <th>Errors</th>
-                <th>Ace %</th>
-                <th>Error %</th>
-                <th>Positive</th>
-                <th>Negative</th>
-                <th>OK</th>
-              </tr>
-            </thead>
+            <thead><tr><th>#</th><th>Player</th><th>Total</th><th>Aces</th><th>Errors</th><th>Ace %</th><th>Error %</th><th>Positive</th><th>Negative</th><th>OK</th></tr></thead>
             <tbody>
-              ${s.playerStats.filter(p => p.serve.total > 0).map(p => `
-                <tr>
-                  <td>${p.number}</td>
-                  <td class="player-name-cell">${esc(p.name)}</td>
-                  <td>${p.serve.total}</td>
-                  <td>${p.serve.aces}</td>
-                  <td>${p.serve.errors}</td>
-                  <td>${p.serve.acePct}%</td>
-                  <td>${p.serve.errorPct}%</td>
-                  <td>${p.serve.positive}</td>
-                  <td>${p.serve.negative}</td>
-                  <td>${p.serve.ok}</td>
-                </tr>
-              `).join('')}
-              <tr class="team-total-row">
-                <td></td>
-                <td class="player-name-cell">TOTAL</td>
-                <td>${s.serve.total}</td>
-                <td>${s.serve.aces}</td>
-                <td>${s.serve.errors}</td>
-                <td>${s.serve.acePct}%</td>
-                <td>${s.serve.errorPct}%</td>
-                <td>${s.serve.positive}</td>
-                <td>${s.serve.negative}</td>
-                <td>${s.serve.ok}</td>
+              ${s.playerStats.filter(p => p.serve.total > 0).map(p => `<tr>
+                <td>${p.number}</td><td class="player-name-cell">${esc(p.name)}</td>
+                <td>${p.serve.total}</td><td>${p.serve.aces}</td><td>${p.serve.errors}</td>
+                <td>${p.serve.acePct}%</td><td>${p.serve.errorPct}%</td><td>${p.serve.positive}</td><td>${p.serve.negative}</td><td>${p.serve.ok}</td>
+              </tr>`).join('')}
+              <tr class="team-total-row"><td></td><td class="player-name-cell">TOTAL</td>
+                <td>${s.serve.total}</td><td>${s.serve.aces}</td><td>${s.serve.errors}</td>
+                <td>${s.serve.acePct}%</td><td>${s.serve.errorPct}%</td><td>${s.serve.positive}</td><td>${s.serve.negative}</td><td>${s.serve.ok}</td>
               </tr>
             </tbody>
           </table>
         </div>
       `;
+
+      // Serve type breakdown
+      const teamKey = side === 'home' ? '*' : 'a';
+      const typeStats = calculator.calculateServeTypeBreakdown(match, { ...filters, team: teamKey });
+      if (typeStats.length > 0) {
+        html += `
+          <div class="stats-section-header">${esc(s.teamName)} - Serve by Type</div>
+          <div class="stats-table-container">
+            <table class="stats-table">
+              <thead><tr><th>Type</th><th>Total</th><th>Aces</th><th>Errors</th><th>Ace %</th><th>Error %</th></tr></thead>
+              <tbody>
+                ${typeStats.map(t => `<tr>
+                  <td style="font-weight:700; color:var(--accent)">${esc(t.code)}</td>
+                  <td>${t.total}</td><td>${t.aces}</td><td>${t.errors}</td>
+                  <td>${t.acePct}%</td><td>${t.errorPct}%</td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
     }
     return html;
   }
@@ -1133,49 +1324,18 @@
         <div class="stats-section-header">${esc(s.teamName)} - Reception Statistics</div>
         <div class="stats-table-container">
           <table class="stats-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Player</th>
-                <th>Total</th>
-                <th># (Perfect)</th>
-                <th>+ (Positive)</th>
-                <th>! (OK)</th>
-                <th>- (Negative)</th>
-                <th>/ (Poor)</th>
-                <th>= (Error)</th>
-                <th>Rating</th>
-                <th>Pos %</th>
-              </tr>
-            </thead>
+            <thead><tr><th>#</th><th>Player</th><th>Total</th><th># Perf</th><th>+ Pos</th><th>! OK</th><th>- Neg</th><th>/ Poor</th><th>= Err</th><th>Rating</th><th>Pos %</th></tr></thead>
             <tbody>
-              ${s.playerStats.filter(p => p.reception.total > 0).map(p => `
-                <tr>
-                  <td>${p.number}</td>
-                  <td class="player-name-cell">${esc(p.name)}</td>
-                  <td>${p.reception.total}</td>
-                  <td>${p.reception.perfect}</td>
-                  <td>${p.reception.positive}</td>
-                  <td>${p.reception.ok}</td>
-                  <td>${p.reception.negative}</td>
-                  <td>${p.reception.poor}</td>
-                  <td>${p.reception.errors}</td>
-                  <td>${p.reception.passRating}</td>
-                  <td>${p.reception.positivePct}%</td>
-                </tr>
-              `).join('')}
-              <tr class="team-total-row">
-                <td></td>
-                <td class="player-name-cell">TOTAL</td>
-                <td>${s.reception.total}</td>
-                <td>${s.reception.perfect}</td>
-                <td>${s.reception.positive}</td>
-                <td>${s.reception.ok}</td>
-                <td>${s.reception.negative}</td>
-                <td>${s.reception.poor}</td>
-                <td>${s.reception.errors}</td>
-                <td>${s.reception.passRating}</td>
-                <td>${s.reception.positivePct}%</td>
+              ${s.playerStats.filter(p => p.reception.total > 0).map(p => `<tr>
+                <td>${p.number}</td><td class="player-name-cell">${esc(p.name)}</td>
+                <td>${p.reception.total}</td><td>${p.reception.perfect}</td><td>${p.reception.positive}</td><td>${p.reception.ok}</td>
+                <td>${p.reception.negative}</td><td>${p.reception.poor}</td><td>${p.reception.errors}</td>
+                <td>${p.reception.passRating}</td><td>${p.reception.positivePct}%</td>
+              </tr>`).join('')}
+              <tr class="team-total-row"><td></td><td class="player-name-cell">TOTAL</td>
+                <td>${s.reception.total}</td><td>${s.reception.perfect}</td><td>${s.reception.positive}</td><td>${s.reception.ok}</td>
+                <td>${s.reception.negative}</td><td>${s.reception.poor}</td><td>${s.reception.errors}</td>
+                <td>${s.reception.passRating}</td><td>${s.reception.positivePct}%</td>
               </tr>
             </tbody>
           </table>
@@ -1190,79 +1350,32 @@
     for (const side of ['home', 'away']) {
       const s = stats[side];
       html += `
-        <div class="stats-section-header">${esc(s.teamName)} - Block Statistics</div>
+        <div class="stats-section-header">${esc(s.teamName)} - Block</div>
         <div class="stats-table-container">
           <table class="stats-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Player</th>
-                <th>Total</th>
-                <th>Kill Blocks</th>
-                <th>Touches</th>
-                <th>Errors</th>
-              </tr>
-            </thead>
+            <thead><tr><th>#</th><th>Player</th><th>Total</th><th>Kill Blocks</th><th>Touches</th><th>Errors</th></tr></thead>
             <tbody>
-              ${s.playerStats.filter(p => p.block.total > 0).map(p => `
-                <tr>
-                  <td>${p.number}</td>
-                  <td class="player-name-cell">${esc(p.name)}</td>
-                  <td>${p.block.total}</td>
-                  <td>${p.block.soloBlocks}</td>
-                  <td>${p.block.touches}</td>
-                  <td>${p.block.blockErrors}</td>
-                </tr>
-              `).join('')}
-              <tr class="team-total-row">
-                <td></td>
-                <td class="player-name-cell">TOTAL</td>
-                <td>${s.block.total}</td>
-                <td>${s.block.soloBlocks}</td>
-                <td>${s.block.touches}</td>
-                <td>${s.block.blockErrors}</td>
+              ${s.playerStats.filter(p => p.block.total > 0).map(p => `<tr>
+                <td>${p.number}</td><td class="player-name-cell">${esc(p.name)}</td>
+                <td>${p.block.total}</td><td>${p.block.soloBlocks}</td><td>${p.block.touches}</td><td>${p.block.blockErrors}</td>
+              </tr>`).join('')}
+              <tr class="team-total-row"><td></td><td class="player-name-cell">TOTAL</td>
+                <td>${s.block.total}</td><td>${s.block.soloBlocks}</td><td>${s.block.touches}</td><td>${s.block.blockErrors}</td>
               </tr>
             </tbody>
           </table>
         </div>
-
-        <div class="stats-section-header">${esc(s.teamName)} - Dig Statistics</div>
+        <div class="stats-section-header">${esc(s.teamName)} - Dig</div>
         <div class="stats-table-container">
           <table class="stats-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Player</th>
-                <th>Total</th>
-                <th>Perfect</th>
-                <th>Good</th>
-                <th>OK</th>
-                <th>Negative</th>
-                <th>Errors</th>
-              </tr>
-            </thead>
+            <thead><tr><th>#</th><th>Player</th><th>Total</th><th>Perfect</th><th>Good</th><th>OK</th><th>Negative</th><th>Errors</th></tr></thead>
             <tbody>
-              ${s.playerStats.filter(p => p.dig.total > 0).map(p => `
-                <tr>
-                  <td>${p.number}</td>
-                  <td class="player-name-cell">${esc(p.name)}</td>
-                  <td>${p.dig.total}</td>
-                  <td>${p.dig.perfect}</td>
-                  <td>${p.dig.good}</td>
-                  <td>${p.dig.ok}</td>
-                  <td>${p.dig.negative}</td>
-                  <td>${p.dig.digErrors}</td>
-                </tr>
-              `).join('')}
-              <tr class="team-total-row">
-                <td></td>
-                <td class="player-name-cell">TOTAL</td>
-                <td>${s.dig.total}</td>
-                <td>${s.dig.perfect}</td>
-                <td>${s.dig.good}</td>
-                <td>${s.dig.ok}</td>
-                <td>${s.dig.negative}</td>
-                <td>${s.dig.digErrors}</td>
+              ${s.playerStats.filter(p => p.dig.total > 0).map(p => `<tr>
+                <td>${p.number}</td><td class="player-name-cell">${esc(p.name)}</td>
+                <td>${p.dig.total}</td><td>${p.dig.perfect}</td><td>${p.dig.good}</td><td>${p.dig.ok}</td><td>${p.dig.negative}</td><td>${p.dig.digErrors}</td>
+              </tr>`).join('')}
+              <tr class="team-total-row"><td></td><td class="player-name-cell">TOTAL</td>
+                <td>${s.dig.total}</td><td>${s.dig.perfect}</td><td>${s.dig.good}</td><td>${s.dig.ok}</td><td>${s.dig.negative}</td><td>${s.dig.digErrors}</td>
               </tr>
             </tbody>
           </table>
@@ -1270,6 +1383,176 @@
       `;
     }
     return html;
+  }
+
+  // ==================== ROTATION STATS ====================
+  function renderRotationStats(match, filters) {
+    let html = '';
+    for (const side of ['home', 'away']) {
+      const teamKey = side === 'home' ? '*' : 'a';
+      const teamName = side === 'home' ? match.homeTeam.name : match.awayTeam.name;
+      const rotStats = calculator.calculatePerRotationStats(match, teamKey, filters);
+
+      html += `
+        <div class="stats-section-header">${esc(teamName)} - Stats by Rotation</div>
+        <div class="stats-table-container">
+          <table class="stats-table">
+            <thead><tr>
+              <th>Rot</th><th>Atk Tot</th><th>Atk K%</th><th>Atk Eff%</th>
+              <th>Srv Tot</th><th>Srv Ace%</th>
+              <th>Rec Tot</th><th>Rec Rtg</th>
+              <th>Blk Kills</th>
+              <th>SO Won</th><th>SO Tot</th><th>SO %</th>
+            </tr></thead>
+            <tbody>
+              ${rotStats.map(r => `<tr>
+                <td style="font-weight:700;">R${r.rotation}</td>
+                <td>${r.attack.total}</td><td>${r.attack.killPct}%</td><td>${r.attack.efficiency}%</td>
+                <td>${r.serve.total}</td><td>${r.serve.acePct}%</td>
+                <td>${r.reception.total}</td><td>${r.reception.passRating}</td>
+                <td>${r.block.soloBlocks}</td>
+                <td>${r.sideout.won}</td><td>${r.sideout.total}</td><td>${r.sideout.pct}%</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+    return html;
+  }
+
+  // ==================== MATCH FLOW ====================
+  function renderMatchFlow(match, filters) {
+    const rallies = (match.rallies || []).filter(r => {
+      if (filters.setNumber && r.setNumber !== filters.setNumber) return false;
+      return r.pointWonBy !== null;
+    });
+
+    if (rallies.length === 0) {
+      return '<div class="empty-state"><h3>No completed rallies</h3><p>Score some points to see the match flow chart.</p></div>';
+    }
+
+    // Build data points
+    let homeScore = 0, awayScore = 0;
+    const points = [{ x: 0, diff: 0, set: rallies[0]?.setNumber || 1 }];
+    const setBoundaries = [];
+    let prevSet = rallies[0]?.setNumber || 1;
+    let consecutiveHome = 0, consecutiveAway = 0;
+    const runs = [];
+
+    for (let i = 0; i < rallies.length; i++) {
+      const r = rallies[i];
+      if (r.setNumber !== prevSet) {
+        setBoundaries.push({ x: i, homeScore, awayScore, set: prevSet });
+        homeScore = 0;
+        awayScore = 0;
+        consecutiveHome = 0;
+        consecutiveAway = 0;
+        prevSet = r.setNumber;
+      }
+      if (r.pointWonBy === '*') {
+        homeScore++;
+        consecutiveHome++;
+        if (consecutiveAway > 0) consecutiveAway = 0;
+        if (consecutiveHome === 3) runs.push({ startX: i - 2, endX: i, team: '*' });
+        else if (consecutiveHome > 3) runs[runs.length - 1].endX = i;
+      } else {
+        awayScore++;
+        consecutiveAway++;
+        if (consecutiveHome > 0) consecutiveHome = 0;
+        if (consecutiveAway === 3) runs.push({ startX: i - 2, endX: i, team: 'a' });
+        else if (consecutiveAway > 3) runs[runs.length - 1].endX = i;
+      }
+      points.push({ x: i + 1, diff: homeScore - awayScore, set: r.setNumber });
+    }
+
+    // SVG
+    const svgWidth = Math.max(700, rallies.length * 6 + 100);
+    const svgHeight = 320;
+    const pad = { top: 35, right: 50, bottom: 45, left: 55 };
+    const chartW = svgWidth - pad.left - pad.right;
+    const chartH = svgHeight - pad.top - pad.bottom;
+
+    const maxDiff = Math.max(Math.abs(Math.min(...points.map(p => p.diff))), Math.max(...points.map(p => p.diff)), 3);
+    const xS = (x) => pad.left + (x / Math.max(rallies.length, 1)) * chartW;
+    const yS = (d) => pad.top + chartH / 2 - (d / maxDiff) * (chartH / 2);
+
+    const pathD = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xS(p.x).toFixed(1)},${yS(p.diff).toFixed(1)}`).join(' ');
+    const zeroY = yS(0);
+
+    const areaPath = pathD + ` L${xS(points[points.length - 1].x).toFixed(1)},${zeroY} L${xS(0)},${zeroY} Z`;
+
+    let svg = `<svg width="100%" viewBox="0 0 ${svgWidth} ${svgHeight}" style="background: var(--bg-card); border-radius: var(--radius); border: 1px solid var(--border);">`;
+
+    svg += `<defs>
+      <clipPath id="clip-above"><rect x="${pad.left}" y="${pad.top}" width="${chartW}" height="${zeroY - pad.top}"/></clipPath>
+      <clipPath id="clip-below"><rect x="${pad.left}" y="${zeroY}" width="${chartW}" height="${pad.top + chartH - zeroY}"/></clipPath>
+    </defs>`;
+
+    // Filled areas
+    svg += `<path d="${areaPath}" clip-path="url(#clip-above)" fill="rgba(52,152,219,0.12)" stroke="none"/>`;
+    svg += `<path d="${areaPath}" clip-path="url(#clip-below)" fill="rgba(231,76,60,0.12)" stroke="none"/>`;
+
+    // Grid lines
+    for (let d = -maxDiff; d <= maxDiff; d++) {
+      if (d === 0) continue;
+      const y = yS(d);
+      if (y >= pad.top && y <= pad.top + chartH) {
+        svg += `<line x1="${pad.left}" y1="${y}" x2="${pad.left + chartW}" y2="${y}" stroke="rgba(255,255,255,0.04)" stroke-width="1"/>`;
+      }
+    }
+
+    // Zero line
+    svg += `<line x1="${pad.left}" y1="${zeroY}" x2="${pad.left + chartW}" y2="${zeroY}" stroke="var(--text-muted)" stroke-width="1" stroke-dasharray="4,4"/>`;
+
+    // Scoring runs
+    for (const run of runs) {
+      const x1 = xS(run.startX + 1);
+      const x2 = xS(run.endX + 1);
+      const color = run.team === '*' ? 'rgba(52,152,219,0.15)' : 'rgba(231,76,60,0.15)';
+      svg += `<rect x="${x1}" y="${pad.top}" width="${Math.max(x2 - x1, 2)}" height="${chartH}" fill="${color}" rx="2"/>`;
+    }
+
+    // Set boundaries
+    for (const sb of setBoundaries) {
+      const x = xS(sb.x);
+      svg += `<line x1="${x}" y1="${pad.top}" x2="${x}" y2="${pad.top + chartH}" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="6,3"/>`;
+      svg += `<text x="${x}" y="${pad.top - 8}" fill="var(--warning)" font-size="10" font-family="var(--font-sans)" text-anchor="middle">Set ${sb.set}: ${sb.homeScore}-${sb.awayScore}</text>`;
+    }
+
+    // Main lines (colored by side)
+    svg += `<path d="${pathD}" clip-path="url(#clip-above)" fill="none" stroke="var(--home-color)" stroke-width="2.5"/>`;
+    svg += `<path d="${pathD}" clip-path="url(#clip-below)" fill="none" stroke="var(--away-color)" stroke-width="2.5"/>`;
+    // Draw on zero line too
+    svg += `<path d="${pathD}" fill="none" stroke="var(--text-muted)" stroke-width="0.5" opacity="0.3"/>`;
+
+    // Y-axis labels
+    for (let d = -maxDiff; d <= maxDiff; d++) {
+      const y = yS(d);
+      if (y >= pad.top && y <= pad.top + chartH && d !== 0) {
+        svg += `<text x="${pad.left - 8}" y="${y + 4}" fill="var(--text-muted)" font-size="10" font-family="var(--font-mono)" text-anchor="end">${d > 0 ? '+' : ''}${d}</text>`;
+      }
+    }
+    svg += `<text x="${pad.left - 8}" y="${zeroY + 4}" fill="var(--text-secondary)" font-size="11" font-family="var(--font-mono)" text-anchor="end">0</text>`;
+
+    // X-axis label
+    svg += `<text x="${pad.left + chartW / 2}" y="${svgHeight - 8}" fill="var(--text-muted)" font-size="11" font-family="var(--font-sans)" text-anchor="middle">Rally (${rallies.length} total)</text>`;
+
+    // Team labels
+    svg += `<text x="${svgWidth - pad.right + 8}" y="${pad.top + 12}" fill="var(--home-color)" font-size="11" font-family="var(--font-sans)" font-weight="600">${esc(match.homeTeam.name)}</text>`;
+    svg += `<text x="${svgWidth - pad.right + 8}" y="${pad.top + chartH - 4}" fill="var(--away-color)" font-size="11" font-family="var(--font-sans)" font-weight="600">${esc(match.awayTeam.name)}</text>`;
+
+    svg += '</svg>';
+
+    return `
+      <div style="overflow-x: auto; padding: 8px 0;">
+        <h3 style="margin-bottom: 8px;">Match Flow - Point Differential</h3>
+        <p style="font-size: 12px; color: var(--text-secondary); margin-bottom: 12px;">
+          Blue = home team leading &bull; Red = away team leading &bull; Shaded bands = scoring runs (3+ pts)
+        </p>
+        ${svg}
+      </div>
+    `;
   }
 
   // ==================== CODE SETTINGS SCREEN ====================
@@ -1280,7 +1563,6 @@
       <div class="settings-container">
         <h2 style="margin-bottom: 20px;">Code Settings</h2>
 
-        <!-- Skill evaluations -->
         <div class="settings-section">
           <h3>Skill Evaluation Codes</h3>
           <p style="font-size:13px; color:var(--text-secondary); margin-bottom:16px;">
@@ -1292,93 +1574,112 @@
                 <span class="settings-code">${skill.code}</span> - ${skill.label}
               </summary>
               <table class="settings-table">
-                <thead>
-                  <tr>
-                    <th style="width:60px">Code</th>
-                    <th>Label</th>
-                    <th style="width:100px">Short Label</th>
-                    <th style="width:80px">Value</th>
-                    <th style="width:60px">Point?</th>
-                    <th style="width:60px">Error?</th>
-                  </tr>
-                </thead>
+                <thead><tr><th style="width:60px">Code</th><th>Label</th><th style="width:100px">Short</th><th style="width:80px">Value</th><th style="width:60px">Point?</th><th style="width:60px">Error?</th></tr></thead>
                 <tbody>
-                  ${skill.evaluations.map((ev, ei) => `
-                    <tr>
-                      <td><span class="settings-code">${ev.code}</span></td>
-                      <td><input type="text" class="eval-label-input" data-skill="${si}" data-eval="${ei}" value="${esc(ev.label)}"></td>
-                      <td><input type="text" class="eval-short-input" data-skill="${si}" data-eval="${ei}" value="${esc(ev.shortLabel)}"></td>
-                      <td><input type="number" class="eval-value-input" data-skill="${si}" data-eval="${ei}" value="${ev.value}" step="0.5" min="0" max="4"></td>
-                      <td><input type="checkbox" class="eval-point-input" data-skill="${si}" data-eval="${ei}" ${ev.isPoint ? 'checked' : ''}></td>
-                      <td><input type="checkbox" class="eval-error-input" data-skill="${si}" data-eval="${ei}" ${ev.isError ? 'checked' : ''}></td>
-                    </tr>
-                  `).join('')}
+                  ${skill.evaluations.map((ev, ei) => `<tr>
+                    <td><span class="settings-code">${ev.code}</span></td>
+                    <td><input type="text" class="eval-label-input" data-skill="${si}" data-eval="${ei}" value="${esc(ev.label)}"></td>
+                    <td><input type="text" class="eval-short-input" data-skill="${si}" data-eval="${ei}" value="${esc(ev.shortLabel)}"></td>
+                    <td><input type="number" class="eval-value-input" data-skill="${si}" data-eval="${ei}" value="${ev.value}" step="0.5" min="0" max="4"></td>
+                    <td><input type="checkbox" class="eval-point-input" data-skill="${si}" data-eval="${ei}" ${ev.isPoint ? 'checked' : ''}></td>
+                    <td><input type="checkbox" class="eval-error-input" data-skill="${si}" data-eval="${ei}" ${ev.isError ? 'checked' : ''}></td>
+                  </tr>`).join('')}
                 </tbody>
               </table>
             </details>
           `).join('')}
         </div>
 
-        <!-- Attack combinations -->
         <div class="settings-section">
           <h3>Attack Combination Codes</h3>
-          <p style="font-size:13px; color:var(--text-secondary); margin-bottom:16px;">
-            Define the attack combination codes used during coding. The code is typed as part of the attack action.
-          </p>
           <table class="settings-table">
-            <thead>
-              <tr>
-                <th style="width:80px">Code</th>
-                <th>Label</th>
-                <th style="width:80px">Tempo</th>
-                <th>Description</th>
-                <th style="width:40px"></th>
-              </tr>
-            </thead>
+            <thead><tr><th style="width:80px">Code</th><th>Label</th><th style="width:80px">Tempo</th><th>Description</th><th style="width:40px"></th></tr></thead>
             <tbody id="attack-combo-tbody">
-              ${codes.attackCombinations.map((combo, ci) => `
-                <tr>
-                  <td><input type="text" class="combo-code-input" data-index="${ci}" value="${esc(combo.code)}" maxlength="3" style="width:60px; font-family:var(--font-mono); font-weight:700;"></td>
-                  <td><input type="text" class="combo-label-input" data-index="${ci}" value="${esc(combo.label)}"></td>
-                  <td><select class="combo-tempo-input form-control" data-index="${ci}" style="padding:4px;">
-                    <option value="H" ${combo.tempo === 'H' ? 'selected' : ''}>High</option>
-                    <option value="Q" ${combo.tempo === 'Q' ? 'selected' : ''}>Quick</option>
-                    <option value="M" ${combo.tempo === 'M' ? 'selected' : ''}>Medium</option>
-                    <option value="U" ${combo.tempo === 'U' ? 'selected' : ''}>Super</option>
-                    <option value="O" ${combo.tempo === 'O' ? 'selected' : ''}>Other</option>
-                    <option value="N" ${combo.tempo === 'N' ? 'selected' : ''}>None</option>
-                  </select></td>
-                  <td><input type="text" class="combo-desc-input" data-index="${ci}" value="${esc(combo.description)}"></td>
-                  <td><button class="btn-icon remove-combo-btn" data-index="${ci}" title="Remove">✕</button></td>
-                </tr>
-              `).join('')}
+              ${codes.attackCombinations.map((combo, ci) => `<tr>
+                <td><input type="text" class="combo-code-input" data-index="${ci}" value="${esc(combo.code)}" maxlength="3" style="width:60px; font-family:var(--font-mono); font-weight:700;"></td>
+                <td><input type="text" class="combo-label-input" data-index="${ci}" value="${esc(combo.label)}"></td>
+                <td><select class="combo-tempo-input form-control" data-index="${ci}" style="padding:4px;">
+                  <option value="H" ${combo.tempo === 'H' ? 'selected' : ''}>High</option>
+                  <option value="Q" ${combo.tempo === 'Q' ? 'selected' : ''}>Quick</option>
+                  <option value="M" ${combo.tempo === 'M' ? 'selected' : ''}>Medium</option>
+                  <option value="U" ${combo.tempo === 'U' ? 'selected' : ''}>Super</option>
+                  <option value="O" ${combo.tempo === 'O' ? 'selected' : ''}>Other</option>
+                  <option value="N" ${combo.tempo === 'N' ? 'selected' : ''}>None</option>
+                </select></td>
+                <td><input type="text" class="combo-desc-input" data-index="${ci}" value="${esc(combo.description)}"></td>
+                <td><button class="btn-icon remove-combo-btn" data-index="${ci}" title="Remove">\u2715</button></td>
+              </tr>`).join('')}
             </tbody>
           </table>
           <button class="btn btn-sm" id="add-combo-btn" style="margin-top:8px;">+ Add Combination</button>
         </div>
 
-        <!-- Serve types -->
         <div class="settings-section">
           <h3>Serve Type Codes</h3>
           <table class="settings-table">
-            <thead>
-              <tr>
-                <th style="width:80px">Code</th>
-                <th>Label</th>
-                <th style="width:40px"></th>
-              </tr>
-            </thead>
+            <thead><tr><th style="width:80px">Code</th><th>Label</th><th style="width:40px"></th></tr></thead>
             <tbody id="serve-type-tbody">
-              ${codes.serveTypes.map((st, si) => `
-                <tr>
-                  <td><input type="text" class="stype-code-input" data-index="${si}" value="${esc(st.code)}" maxlength="2" style="width:60px; font-family:var(--font-mono); font-weight:700;"></td>
-                  <td><input type="text" class="stype-label-input" data-index="${si}" value="${esc(st.label)}"></td>
-                  <td><button class="btn-icon remove-stype-btn" data-index="${si}" title="Remove">✕</button></td>
-                </tr>
-              `).join('')}
+              ${codes.serveTypes.map((st, si) => `<tr>
+                <td><input type="text" class="stype-code-input" data-index="${si}" value="${esc(st.code)}" maxlength="2" style="width:60px; font-family:var(--font-mono); font-weight:700;"></td>
+                <td><input type="text" class="stype-label-input" data-index="${si}" value="${esc(st.label)}"></td>
+                <td><button class="btn-icon remove-stype-btn" data-index="${si}" title="Remove">\u2715</button></td>
+              </tr>`).join('')}
             </tbody>
           </table>
           <button class="btn btn-sm" id="add-stype-btn" style="margin-top:8px;">+ Add Serve Type</button>
+        </div>
+
+        <div class="settings-section">
+          <h3>Compound Codes Reference</h3>
+          <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">
+            Compound codes let you enter two linked actions in one code, separated by a dot (.).
+            The second action's evaluation automatically maps to the first action's evaluation.
+          </p>
+          <table class="settings-table" style="font-size:13px;">
+            <thead><tr><th>Pair</th><th>Example Input</th><th>Expands To</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><strong>Serve → Reception</strong></td>
+                <td><code>*01SQ16.05=</code></td>
+                <td>Home #1 Serve Ace + Away #5 Reception Error</td>
+              </tr>
+              <tr>
+                <td><strong>Attack → Block</strong></td>
+                <td><code>*08AV6#.09/</code></td>
+                <td>Home #8 Attack Kill + Away #9 Block Poor</td>
+              </tr>
+              <tr>
+                <td><strong>Attack → Dig</strong></td>
+                <td><code>*08AV6.09D+</code></td>
+                <td>Home #8 Attack Neg + Away #9 Dig Good</td>
+              </tr>
+            </tbody>
+          </table>
+          <p style="font-size:12px; color:var(--text-secondary); margin-top:8px;">
+            <strong>Eval mapping:</strong> The second action's eval determines the first's.
+            E.g., reception error (=) means serve ace (#). You can also just provide the secondary eval and let
+            the primary eval be inferred, or provide the primary eval and let the secondary be inferred.
+          </p>
+        </div>
+
+        <div class="settings-section">
+          <h3>Attack Combo System Reference</h3>
+          <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">
+            Two-character codes: <strong>1st char</strong> = tempo/type, <strong>2nd char</strong> = origin zone.
+          </p>
+          <table class="settings-table" style="font-size:13px;">
+            <thead><tr><th style="width:60px">Char</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>V</code></td><td>High/slow tempo (high-arc sets)</td></tr>
+              <tr><td><code>G</code></td><td>Medium/faster tempo (flatter arc)</td></tr>
+              <tr><td><code>W</code></td><td>Quick near setter (A-quick, C-quick/reverse)</td></tr>
+              <tr><td><code>C</code></td><td>Quick away from setter (B-shoot, D-slide)</td></tr>
+            </tbody>
+          </table>
+          <p style="font-size:12px; color:var(--text-secondary); margin-top:8px;">
+            <strong>Origin zones:</strong> 1-6 = front court zones, 0 = zone 3 reverse,
+            7/8/9 = back row left/center/right, D = between 7&amp;8, F = between 8&amp;9
+          </p>
         </div>
 
         <div class="settings-actions">
@@ -1388,98 +1689,57 @@
       </div>
     `;
 
-    // Evaluation inputs
+    // Wire up all settings event listeners
     container.querySelectorAll('.eval-label-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        const si = parseInt(e.target.dataset.skill);
-        const ei = parseInt(e.target.dataset.eval);
-        codes.skills[si].evaluations[ei].label = e.target.value;
-      });
+      input.addEventListener('change', (e) => { codes.skills[parseInt(e.target.dataset.skill)].evaluations[parseInt(e.target.dataset.eval)].label = e.target.value; });
     });
     container.querySelectorAll('.eval-short-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        const si = parseInt(e.target.dataset.skill);
-        const ei = parseInt(e.target.dataset.eval);
-        codes.skills[si].evaluations[ei].shortLabel = e.target.value;
-      });
+      input.addEventListener('change', (e) => { codes.skills[parseInt(e.target.dataset.skill)].evaluations[parseInt(e.target.dataset.eval)].shortLabel = e.target.value; });
     });
     container.querySelectorAll('.eval-value-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        const si = parseInt(e.target.dataset.skill);
-        const ei = parseInt(e.target.dataset.eval);
-        codes.skills[si].evaluations[ei].value = parseFloat(e.target.value);
-      });
+      input.addEventListener('change', (e) => { codes.skills[parseInt(e.target.dataset.skill)].evaluations[parseInt(e.target.dataset.eval)].value = parseFloat(e.target.value); });
     });
     container.querySelectorAll('.eval-point-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        const si = parseInt(e.target.dataset.skill);
-        const ei = parseInt(e.target.dataset.eval);
-        codes.skills[si].evaluations[ei].isPoint = e.target.checked;
-      });
+      input.addEventListener('change', (e) => { codes.skills[parseInt(e.target.dataset.skill)].evaluations[parseInt(e.target.dataset.eval)].isPoint = e.target.checked; });
     });
     container.querySelectorAll('.eval-error-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        const si = parseInt(e.target.dataset.skill);
-        const ei = parseInt(e.target.dataset.eval);
-        codes.skills[si].evaluations[ei].isError = e.target.checked;
-      });
+      input.addEventListener('change', (e) => { codes.skills[parseInt(e.target.dataset.skill)].evaluations[parseInt(e.target.dataset.eval)].isError = e.target.checked; });
     });
 
-    // Attack combo inputs
     container.querySelectorAll('.combo-code-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        codes.attackCombinations[parseInt(e.target.dataset.index)].code = e.target.value.toUpperCase();
-      });
+      input.addEventListener('change', (e) => { codes.attackCombinations[parseInt(e.target.dataset.index)].code = e.target.value.toUpperCase(); });
     });
     container.querySelectorAll('.combo-label-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        codes.attackCombinations[parseInt(e.target.dataset.index)].label = e.target.value;
-      });
+      input.addEventListener('change', (e) => { codes.attackCombinations[parseInt(e.target.dataset.index)].label = e.target.value; });
     });
     container.querySelectorAll('.combo-tempo-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        codes.attackCombinations[parseInt(e.target.dataset.index)].tempo = e.target.value;
-      });
+      input.addEventListener('change', (e) => { codes.attackCombinations[parseInt(e.target.dataset.index)].tempo = e.target.value; });
     });
     container.querySelectorAll('.combo-desc-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        codes.attackCombinations[parseInt(e.target.dataset.index)].description = e.target.value;
-      });
+      input.addEventListener('change', (e) => { codes.attackCombinations[parseInt(e.target.dataset.index)].description = e.target.value; });
     });
     container.querySelectorAll('.remove-combo-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        codes.attackCombinations.splice(parseInt(btn.dataset.index), 1);
-        renderSettingsScreen(container);
-      });
+      btn.addEventListener('click', () => { codes.attackCombinations.splice(parseInt(btn.dataset.index), 1); renderSettingsScreen(container); });
     });
     document.getElementById('add-combo-btn').addEventListener('click', () => {
       codes.attackCombinations.push({ code: 'XX', label: 'New Combination', tempo: 'Q', description: '' });
       renderSettingsScreen(container);
     });
 
-    // Serve type inputs
     container.querySelectorAll('.stype-code-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        codes.serveTypes[parseInt(e.target.dataset.index)].code = e.target.value.toUpperCase();
-      });
+      input.addEventListener('change', (e) => { codes.serveTypes[parseInt(e.target.dataset.index)].code = e.target.value.toUpperCase(); });
     });
     container.querySelectorAll('.stype-label-input').forEach(input => {
-      input.addEventListener('change', (e) => {
-        codes.serveTypes[parseInt(e.target.dataset.index)].label = e.target.value;
-      });
+      input.addEventListener('change', (e) => { codes.serveTypes[parseInt(e.target.dataset.index)].label = e.target.value; });
     });
     container.querySelectorAll('.remove-stype-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        codes.serveTypes.splice(parseInt(btn.dataset.index), 1);
-        renderSettingsScreen(container);
-      });
+      btn.addEventListener('click', () => { codes.serveTypes.splice(parseInt(btn.dataset.index), 1); renderSettingsScreen(container); });
     });
     document.getElementById('add-stype-btn').addEventListener('click', () => {
       codes.serveTypes.push({ code: 'X', label: 'New Serve Type' });
       renderSettingsScreen(container);
     });
 
-    // Save / Reset
     document.getElementById('save-codes-btn').addEventListener('click', async () => {
       state.codeSettings = codes;
       parser.updateSettings(codes);
@@ -1521,30 +1781,24 @@
 
   // ==================== INIT ====================
   async function init() {
-    // Load saved code settings
     const settingsResult = await apiCall('load_code_settings');
     if (settingsResult.success && settingsResult.settings) {
       state.codeSettings = settingsResult.settings;
       parser.updateSettings(state.codeSettings);
     }
 
-    // Set up navigation
     document.querySelectorAll('.nav-btn').forEach(btn => {
       btn.addEventListener('click', () => navigateTo(btn.dataset.screen));
     });
 
     document.getElementById('nav-home').addEventListener('click', () => navigateTo('home'));
-
-    // Start on home screen
     navigateTo('home');
   }
 
-  // Wait for pywebview API or just start
   if (window.pywebview) {
     init();
   } else {
     window.addEventListener('pywebviewready', init);
-    // Fallback: if pywebview never loads (running in browser), init after short delay
     setTimeout(() => {
       if (!window._dvInitialized) {
         window._dvInitialized = true;

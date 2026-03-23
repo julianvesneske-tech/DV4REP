@@ -1,4 +1,4 @@
-// Statistics calculator for DataVolley match data
+// Statistics calculator for DataVolley match data (v2)
 
 class StatsCalculator {
   constructor(codeSettings) {
@@ -21,21 +21,28 @@ class StatsCalculator {
     };
   }
 
+  /**
+   * Extended filter system supporting: setNumber, homeRotation, awayRotation, team, playerNumber
+   */
   _getFilteredActions(match, filters) {
     let actions = [];
     const rallies = match.rallies || [];
 
     for (const rally of rallies) {
       // Filter by set
-      if (filters.setNumber !== undefined && filters.setNumber !== null && rally.setNumber !== filters.setNumber) {
-        continue;
-      }
+      if (filters.setNumber != null && rally.setNumber !== filters.setNumber) continue;
+
+      // Filter by rotation (match either team's rotation)
+      if (filters.homeRotation != null && (rally.homeRotation || 1) !== filters.homeRotation) continue;
+      if (filters.awayRotation != null && (rally.awayRotation || 1) !== filters.awayRotation) continue;
+
       for (const action of (rally.actions || [])) {
+        // Filter by team
+        if (filters.team != null && action.team !== filters.team) continue;
+
         // Filter by player
-        if (filters.playerNumber !== undefined && filters.playerNumber !== null) {
-          if (action.playerNumber !== filters.playerNumber || action.team !== filters.team) {
-            continue;
-          }
+        if (filters.playerNumber != null) {
+          if (action.playerNumber !== filters.playerNumber || action.team !== filters.team) continue;
         }
         actions.push(action);
       }
@@ -57,7 +64,6 @@ class StatsCalculator {
       playerStats: [],
     };
 
-    // Per-player stats
     const playerNumbers = [...new Set(actions.map(a => a.playerNumber))].sort((a, b) => a - b);
     for (const num of playerNumbers) {
       const playerActions = actions.filter(a => a.playerNumber === num);
@@ -89,36 +95,23 @@ class StatsCalculator {
     const ok = skillActions.filter(a => a.evaluation === '!').length;
     const poor = skillActions.filter(a => a.evaluation === '/').length;
 
-    const stats = {
-      total,
-      kills,
-      errors,
-      positive,
-      negative,
-      ok,
-      poor,
-    };
+    const stats = { total, kills, errors, positive, negative, ok, poor };
 
-    // Skill-specific derived stats
     if (skillCode === 'A') {
-      // Attack
       stats.blocked = skillActions.filter(a => a.evaluation === '/').length;
       stats.killPct = total > 0 ? ((kills / total) * 100).toFixed(1) : '0.0';
       stats.errorPct = total > 0 ? ((errors / total) * 100).toFixed(1) : '0.0';
       stats.efficiency = total > 0 ? (((kills - errors) / total) * 100).toFixed(1) : '0.0';
     } else if (skillCode === 'S') {
-      // Serve
       stats.aces = kills;
       stats.acePct = total > 0 ? ((kills / total) * 100).toFixed(1) : '0.0';
       stats.errorPct = total > 0 ? ((errors / total) * 100).toFixed(1) : '0.0';
       stats.positivePct = total > 0 ? (((kills + positive) / total) * 100).toFixed(1) : '0.0';
     } else if (skillCode === 'B') {
-      // Block
       stats.soloBlocks = kills;
       stats.blockErrors = errors;
       stats.touches = positive + ok;
     } else if (skillCode === 'D') {
-      // Dig
       stats.perfect = kills;
       stats.good = positive;
       stats.digErrors = errors;
@@ -138,40 +131,130 @@ class StatsCalculator {
     const poor = recActions.filter(a => a.evaluation === '/').length;
     const errors = recActions.filter(a => a.evaluation === '=').length;
 
-    // Pass rating: weighted average on 0-3 scale
-    // # = 3, + = 2, ! = 1.5, - = 1, / = 0.5, = = 0
-    const totalValue = (perfect * 3) + (positive * 2) + (ok * 1.5) + (negative * 1) + (poor * 0.5) + (errors * 0);
+    const totalValue = (perfect * 3) + (positive * 2) + (ok * 1.5) + (negative * 1) + (poor * 0.5);
     const passRating = total > 0 ? (totalValue / total).toFixed(2) : '0.00';
-
-    // Positive percentage (# and +)
     const positivePct = total > 0 ? (((perfect + positive) / total) * 100).toFixed(1) : '0.0';
     const perfectPct = total > 0 ? ((perfect / total) * 100).toFixed(1) : '0.0';
     const errorPct = total > 0 ? ((errors / total) * 100).toFixed(1) : '0.0';
 
+    return { total, perfect, positive, ok, negative, poor, errors, passRating, positivePct, perfectPct, errorPct };
+  }
+
+  // ==================== NEW: ATTACK COMBO BREAKDOWN ====================
+  calculateAttackComboBreakdown(match, filters = {}) {
+    const actions = this._getFilteredActions(match, filters);
+    const comboMap = {};
+
+    for (const action of actions) {
+      if (action.skill !== 'A') continue;
+      const combo = action.type || 'PP';
+      if (!comboMap[combo]) {
+        comboMap[combo] = { code: combo, total: 0, kills: 0, errors: 0, blocked: 0 };
+      }
+      comboMap[combo].total++;
+      if (action.evaluation === '#') comboMap[combo].kills++;
+      if (action.evaluation === '=' || action.evaluation === '/') comboMap[combo].errors++;
+      if (action.evaluation === '/') comboMap[combo].blocked++;
+    }
+
+    return Object.values(comboMap).map(c => ({
+      ...c,
+      killPct: c.total > 0 ? ((c.kills / c.total) * 100).toFixed(1) : '0.0',
+      efficiency: c.total > 0 ? (((c.kills - c.errors) / c.total) * 100).toFixed(1) : '0.0',
+    })).sort((a, b) => b.total - a.total);
+  }
+
+  // ==================== NEW: SERVE TYPE BREAKDOWN ====================
+  calculateServeTypeBreakdown(match, filters = {}) {
+    const actions = this._getFilteredActions(match, filters);
+    const typeMap = {};
+
+    for (const action of actions) {
+      if (action.skill !== 'S') continue;
+      const type = action.type || 'N';
+      if (!typeMap[type]) {
+        typeMap[type] = { code: type, total: 0, aces: 0, errors: 0, positive: 0 };
+      }
+      typeMap[type].total++;
+      if (action.evaluation === '#') typeMap[type].aces++;
+      if (action.evaluation === '=') typeMap[type].errors++;
+      if (action.evaluation === '+') typeMap[type].positive++;
+    }
+
+    return Object.values(typeMap).map(t => ({
+      ...t,
+      acePct: t.total > 0 ? ((t.aces / t.total) * 100).toFixed(1) : '0.0',
+      errorPct: t.total > 0 ? ((t.errors / t.total) * 100).toFixed(1) : '0.0',
+    })).sort((a, b) => b.total - a.total);
+  }
+
+  // ==================== NEW: ZONE ANALYSIS ====================
+  calculateZoneAnalysis(match, skill, filters = {}) {
+    const actions = this._getFilteredActions(match, filters);
+    const zoneMap = {};
+
+    for (const action of actions) {
+      if (action.skill !== skill) continue;
+      const zone = action.startZone || 0;
+      if (!zoneMap[zone]) {
+        zoneMap[zone] = { zone, total: 0, kills: 0, errors: 0 };
+      }
+      zoneMap[zone].total++;
+      if (action.evaluation === '#') zoneMap[zone].kills++;
+      if (action.evaluation === '=' || action.evaluation === '/') zoneMap[zone].errors++;
+    }
+
+    return Object.values(zoneMap).map(z => ({
+      ...z,
+      killPct: z.total > 0 ? ((z.kills / z.total) * 100).toFixed(1) : '0.0',
+      efficiency: z.total > 0 ? (((z.kills - z.errors) / z.total) * 100).toFixed(1) : '0.0',
+    })).sort((a, b) => a.zone - b.zone);
+  }
+
+  // ==================== NEW: PER-ROTATION STATS ====================
+  calculatePerRotationStats(match, teamKey, filters = {}) {
+    const results = [];
+    for (let rot = 1; rot <= 6; rot++) {
+      const rotFilters = { ...filters };
+      if (teamKey === '*') rotFilters.homeRotation = rot;
+      else rotFilters.awayRotation = rot;
+
+      const actions = this._getFilteredActions(match, rotFilters).filter(a => a.team === teamKey);
+
+      results.push({
+        rotation: rot,
+        attack: this._calcSkillStats(actions, 'A'),
+        serve: this._calcSkillStats(actions, 'S'),
+        reception: this._calcReceptionStats(actions),
+        block: this._calcSkillStats(actions, 'B'),
+        sideout: this._calcSideoutPct(match, teamKey, rot, filters),
+      });
+    }
+    return results;
+  }
+
+  _calcSideoutPct(match, teamKey, rotation, filters) {
+    const rallies = (match.rallies || []).filter(r => {
+      if (filters.setNumber != null && r.setNumber !== filters.setNumber) return false;
+      const rot = teamKey === '*' ? (r.homeRotation || 1) : (r.awayRotation || 1);
+      return rot === rotation && r.servingTeam !== teamKey; // team was receiving
+    });
+    const completed = rallies.filter(r => r.pointWonBy !== null);
+    const won = completed.filter(r => r.pointWonBy === teamKey).length;
+    const total = completed.length;
     return {
+      won,
       total,
-      perfect,
-      positive,
-      ok,
-      negative,
-      poor,
-      errors,
-      passRating,
-      positivePct,
-      perfectPct,
-      errorPct,
+      pct: total > 0 ? ((won / total) * 100).toFixed(1) : '0.0',
     };
   }
 
-  /**
-   * Generate a summary text of match statistics.
-   */
+  // ==================== SUMMARY & EXPORT ====================
   generateSummaryText(matchStats) {
     let text = '';
     for (const side of ['home', 'away']) {
       const s = matchStats[side];
       text += `=== ${s.teamName} ===\n\n`;
-
       text += `ATTACK: ${s.attack.total} attempts, ${s.attack.kills} kills (${s.attack.killPct}%), ${s.attack.errors} errors, Eff: ${s.attack.efficiency}%\n`;
       text += `SERVE: ${s.serve.total} attempts, ${s.serve.aces} aces (${s.serve.acePct}%), ${s.serve.errors} errors\n`;
       text += `RECEPTION: ${s.reception.total} attempts, Rating: ${s.reception.passRating}, ${s.reception.positivePct}% positive, ${s.reception.errors} errors\n`;
@@ -192,9 +275,6 @@ class StatsCalculator {
     return text;
   }
 
-  /**
-   * Export stats to CSV format.
-   */
   toCSV(matchStats) {
     let csv = 'Team,Player No,Player Name,Atk Total,Atk Kills,Atk Errors,Atk Kill%,Atk Eff%,Srv Total,Srv Aces,Srv Errors,Srv Ace%,Rec Total,Rec Perfect,Rec Positive,Rec Errors,Rec Rating,Blk Total,Blk Kills,Blk Errors,Dig Total,Dig Perfect,Dig Errors\n';
 

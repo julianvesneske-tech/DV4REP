@@ -533,7 +533,6 @@ select.form-control {
   border-radius: var(--radius);
   color: var(--text-primary);
   letter-spacing: 2px;
-  text-transform: uppercase;
 }
 
 #code-input:focus {
@@ -569,30 +568,61 @@ select.form-control {
 
 .court {
   position: relative;
-  width: 300px;
-  height: 350px;
+  width: 400px;
+  height: 460px;
   border: 2px solid var(--text-secondary);
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
 }
 
 .court-half {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
   grid-template-rows: 1fr 1fr;
-  border-bottom: 3px solid var(--warning);
+  flex: 1;
+  position: relative;
 }
 
-.court-half:last-child {
-  border-bottom: none;
+.court-half.away-half {
+  transform: rotate(180deg);
+}
+
+.court-half.away-half .court-zone {
+  transform: rotate(180deg);
+}
+
+.court-net-divider {
+  height: 4px;
+  background: var(--warning);
+  width: 100%;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 1;
+}
+
+.court-net-divider::after {
+  content: 'NET';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--warning);
+  background: var(--bg-card);
+  padding: 0 10px;
+  letter-spacing: 3px;
+  text-transform: uppercase;
 }
 
 .court-zone {
   border: 1px solid var(--border-light);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   font-size: 14px;
   font-weight: 600;
   color: var(--text-muted);
@@ -621,16 +651,68 @@ select.form-control {
   color: var(--away-color);
 }
 
-.court-net-label {
+.court-zone .zone-label {
+  font-size: 10px;
+  color: var(--text-muted);
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  top: 2px;
+  left: 4px;
+}
+
+.court-zone .zone-player {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.court-team-label {
+  text-align: center;
   font-size: 11px;
-  color: var(--warning);
+  color: var(--text-muted);
+  padding: 2px 0;
   text-transform: uppercase;
-  letter-spacing: 4px;
-  pointer-events: none;
+  letter-spacing: 1px;
+}
+
+/* Rotation badge */
+.rotation-badge {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 1px 6px;
+  color: var(--text-secondary);
+}
+
+/* Lineup grid in match setup */
+.lineup-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.lineup-slot label {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.lineup-slot select {
+  width: 100%;
+  padding: 4px 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.lineup-slot select:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 /* Action bar */
