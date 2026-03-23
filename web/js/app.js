@@ -556,7 +556,7 @@
           <!-- Code input -->
           <div class="code-input-container">
             <div class="code-input-row">
-              <input type="text" id="code-input" placeholder="Type code... (e.g. *19AX5#)" autocomplete="off" spellcheck="false">
+              <input type="text" id="code-input" placeholder="e.g. *19AV4# or *01SQ16.05= (compound)" autocomplete="off" spellcheck="false">
               <button class="btn" id="submit-code-btn">Enter</button>
               <button class="btn" id="undo-btn" title="Undo last code">Undo</button>
             </div>
@@ -691,21 +691,47 @@
     const preview = document.getElementById('code-preview');
     const raw = input.value.trim();
     if (!raw) {
-      preview.textContent = 'Format: [team *|a][player ##][skill S|R|A|B|D|E|F][type][eval #|+|!|-|/|=][zones]';
+      preview.textContent = 'Format: [*|a][##][skill][type][eval][zones]  |  Compound: code.player##eval';
       preview.className = 'code-preview';
       input.className = '';
       input.id = 'code-input';
       return;
     }
-    const action = parser.parse(raw);
-    if (action.valid) {
-      preview.textContent = parser.describe(action);
-      preview.className = 'code-preview';
-      input.className = 'valid';
+    // Check for compound code (contains a dot)
+    if (raw.includes('.')) {
+      const result = parser.parseCompound(raw);
+      if (result.compound && result.primary.valid && result.secondary.valid) {
+        preview.textContent = parser.describeCompound(result.primary, result.secondary);
+        preview.className = 'code-preview';
+        input.className = 'valid';
+      } else if (result.compound) {
+        const err = !result.primary.valid ? result.primary.error : result.secondary.error;
+        preview.textContent = err || 'Invalid compound code';
+        preview.className = 'code-preview error';
+        input.className = 'invalid';
+      } else {
+        const action = result.action;
+        if (action.valid) {
+          preview.textContent = parser.describe(action);
+          preview.className = 'code-preview';
+          input.className = 'valid';
+        } else {
+          preview.textContent = action.error;
+          preview.className = 'code-preview error';
+          input.className = 'invalid';
+        }
+      }
     } else {
-      preview.textContent = action.error;
-      preview.className = 'code-preview error';
-      input.className = 'invalid';
+      const action = parser.parse(raw);
+      if (action.valid) {
+        preview.textContent = parser.describe(action);
+        preview.className = 'code-preview';
+        input.className = 'valid';
+      } else {
+        preview.textContent = action.error;
+        preview.className = 'code-preview error';
+        input.className = 'invalid';
+      }
     }
     input.id = 'code-input';
   }
@@ -714,6 +740,86 @@
     const raw = input.value.trim();
     if (!raw) return;
 
+    // Check for compound code
+    if (raw.includes('.')) {
+      const result = parser.parseCompound(raw);
+      if (!result.compound) {
+        if (!result.action.valid) {
+          showToast(result.action.error, 'error');
+          return;
+        }
+      } else {
+        if (!result.primary.valid) {
+          showToast(result.primary.error, 'error');
+          return;
+        }
+        if (!result.secondary.valid) {
+          showToast(result.secondary.error || 'Invalid compound secondary', 'error');
+          return;
+        }
+
+        // Validate both against rosters
+        const v1 = parser.validateAgainstRosters(result.primary, state.currentMatch.homeTeam, state.currentMatch.awayTeam);
+        if (v1.warning) showToast(v1.warning, 'info');
+        const v2 = parser.validateAgainstRosters(result.secondary, state.currentMatch.homeTeam, state.currentMatch.awayTeam);
+        if (v2.warning) showToast(v2.warning, 'info');
+
+        if (!state.currentRally) startNewRally();
+
+        const ts = new Date().toISOString();
+
+        // Add primary action
+        state.currentRally.actions.push({
+          code: result.primary.raw,
+          team: result.primary.team,
+          playerNumber: result.primary.playerNumber,
+          skill: result.primary.skill,
+          type: result.primary.type,
+          evaluation: result.primary.evaluation,
+          startZone: result.primary.startZone,
+          endZone: result.primary.endZone,
+          timestamp: ts,
+          compound: true,
+        });
+
+        // Add secondary action
+        state.currentRally.actions.push({
+          code: result.secondary.raw,
+          team: result.secondary.team,
+          playerNumber: result.secondary.playerNumber,
+          skill: result.secondary.skill,
+          type: result.secondary.type,
+          evaluation: result.secondary.evaluation,
+          startZone: result.secondary.startZone,
+          endZone: result.secondary.endZone,
+          timestamp: ts,
+          compound: true,
+        });
+
+        // Auto-detect points from primary action
+        if (parser.isPointForTeam(result.primary)) {
+          awardPoint(result.primary.team);
+        } else if (parser.isErrorPoint(result.primary)) {
+          awardPoint(result.primary.team === '*' ? 'a' : '*');
+        }
+        // Also check secondary (e.g. block kill, reception error)
+        else if (parser.isPointForTeam(result.secondary)) {
+          awardPoint(result.secondary.team);
+        } else if (parser.isErrorPoint(result.secondary)) {
+          awardPoint(result.secondary.team === '*' ? 'a' : '*');
+        }
+
+        input.value = '';
+        previewCode(input);
+        saveCurrentMatch();
+        updateCodeList();
+        updateScoreboard();
+        input.focus();
+        return;
+      }
+    }
+
+    // Standard single code
     const action = parser.parse(raw);
     if (!action.valid) {
       showToast(action.error, 'error');
@@ -1521,6 +1627,59 @@
             </tbody>
           </table>
           <button class="btn btn-sm" id="add-stype-btn" style="margin-top:8px;">+ Add Serve Type</button>
+        </div>
+
+        <div class="settings-section">
+          <h3>Compound Codes Reference</h3>
+          <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">
+            Compound codes let you enter two linked actions in one code, separated by a dot (.).
+            The second action's evaluation automatically maps to the first action's evaluation.
+          </p>
+          <table class="settings-table" style="font-size:13px;">
+            <thead><tr><th>Pair</th><th>Example Input</th><th>Expands To</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><strong>Serve → Reception</strong></td>
+                <td><code>*01SQ16.05=</code></td>
+                <td>Home #1 Serve Ace + Away #5 Reception Error</td>
+              </tr>
+              <tr>
+                <td><strong>Attack → Block</strong></td>
+                <td><code>*08AV6#.09/</code></td>
+                <td>Home #8 Attack Kill + Away #9 Block Poor</td>
+              </tr>
+              <tr>
+                <td><strong>Attack → Dig</strong></td>
+                <td><code>*08AV6.09D+</code></td>
+                <td>Home #8 Attack Neg + Away #9 Dig Good</td>
+              </tr>
+            </tbody>
+          </table>
+          <p style="font-size:12px; color:var(--text-secondary); margin-top:8px;">
+            <strong>Eval mapping:</strong> The second action's eval determines the first's.
+            E.g., reception error (=) means serve ace (#). You can also just provide the secondary eval and let
+            the primary eval be inferred, or provide the primary eval and let the secondary be inferred.
+          </p>
+        </div>
+
+        <div class="settings-section">
+          <h3>Attack Combo System Reference</h3>
+          <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">
+            Two-character codes: <strong>1st char</strong> = tempo/type, <strong>2nd char</strong> = origin zone.
+          </p>
+          <table class="settings-table" style="font-size:13px;">
+            <thead><tr><th style="width:60px">Char</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>V</code></td><td>High/slow tempo (high-arc sets)</td></tr>
+              <tr><td><code>G</code></td><td>Medium/faster tempo (flatter arc)</td></tr>
+              <tr><td><code>W</code></td><td>Quick near setter (A-quick, C-quick/reverse)</td></tr>
+              <tr><td><code>C</code></td><td>Quick away from setter (B-shoot, D-slide)</td></tr>
+            </tbody>
+          </table>
+          <p style="font-size:12px; color:var(--text-secondary); margin-top:8px;">
+            <strong>Origin zones:</strong> 1-6 = front court zones, 0 = zone 3 reverse,
+            7/8/9 = back row left/center/right, D = between 7&amp;8, F = between 8&amp;9
+          </p>
         </div>
 
         <div class="settings-actions">
